@@ -309,3 +309,164 @@ fn compare_solution_with_baseline() {
         100.0 * (baseline - candidate) / baseline
     );
 }
+
+
+#[test]
+fn budget_is_reserved_when_jobs_are_dispatched() {
+    let result = run_tasks(tasks(7, 35), Duration::ZERO);
+
+    assert_eq!(result.counters.completed, 7);
+    assert_eq!(result.counters.dispatched, 7);
+    assert_eq!(result.counters.started, 7);
+
+    // Two 35-point jobs can run together, but three cannot.
+    assert!(result.counters.peak_cpu <= 70);
+    assert!(result.counters.peak_workers <= 2);
+
+    assert_eq!(result.counters.cpu_reserved, 0);
+    assert_eq!(result.counters.workers_reserved, 0);
+}
+
+#[test]
+fn manager_survives_temporary_empty_queue() {
+    let arrival_times = vec![
+        Duration::ZERO,
+        Duration::from_millis(150),
+        Duration::from_millis(300),
+    ];
+
+    let result = run_tasks_at(tasks(3, 10), arrival_times);
+
+    assert_eq!(result.counters.arrived, 3);
+    assert_eq!(result.counters.completed, 3);
+    assert_eq!(result.counters.dispatched, 3);
+}
+
+#[test]
+fn all_jobs_release_their_reserved_resources() {
+    let result = run_tasks(tasks(50, 10), Duration::ZERO);
+
+    assert_eq!(result.counters.completed, 50);
+    assert_eq!(result.counters.arrived, 50);
+    assert_eq!(result.counters.dispatched, 50);
+
+    assert_eq!(result.counters.workers_reserved, 0);
+    assert_eq!(result.counters.cpu_reserved, 0);
+
+    assert!(result.counters.peak_workers <= NUM_WORKERS);
+    assert!(result.counters.peak_cpu <= CPU_BUDGET);
+}
+
+
+#[test]
+fn scheduler_skips_jobs_that_do_not_fit() {
+    let mut solution = Solution::default();
+
+    let jobs = [
+        (1, 80),
+        (2, 10),
+        (3, 10),
+    ];
+
+    for (id, cost) in jobs {
+        solution.push(WaitingTask {
+            task: Task {
+                id,
+                kind: TaskKind::Io,
+                duration_ms: 20,
+                cpu_cost: cost,
+            },
+            arrived_at: Duration::ZERO,
+        });
+    }
+
+    // Only 20 budget points are available.
+    let free = Capacity {
+        slots: NUM_WORKERS,
+        budget: 20,
+    };
+
+    // The first job cannot fit, but the second one can.
+    let first = solution.pop(free, Duration::ZERO).unwrap();
+    assert_eq!(first.task.id, 2);
+
+    // The third job should also fit.
+    let second = solution.pop(free, Duration::ZERO).unwrap();
+    assert_eq!(second.task.id, 3);
+
+    // The original first job remains in the queue.
+    assert_eq!(solution.len(), 1);
+}
+
+#[test]
+fn scheduler_preserves_remaining_jobs() {
+    let mut solution = Solution::default();
+
+    solution.push(WaitingTask {
+        task: Task {
+            id: 1,
+            kind: TaskKind::Io,
+            duration_ms: 20,
+            cpu_cost: 90,
+        },
+        arrived_at: Duration::ZERO,
+    });
+
+    let free = Capacity {
+        slots: NUM_WORKERS,
+        budget: 50,
+    };
+
+    // No job fits, so nothing should be removed.
+    assert!(solution.pop(free, Duration::ZERO).is_none());
+    assert_eq!(solution.len(), 1);
+}
+
+#[test]
+fn dispatched_jobs_never_exceed_budget() {
+    let result = run_tasks(tasks(20, 35), Duration::ZERO);
+
+    assert_eq!(result.counters.completed, 20);
+    assert_eq!(result.counters.dispatched, 20);
+
+    assert!(result.counters.peak_cpu <= CPU_BUDGET);
+    assert!(result.counters.peak_workers <= NUM_WORKERS);
+
+    assert_eq!(result.counters.cpu_reserved, 0);
+    assert_eq!(result.counters.workers_reserved, 0);
+}
+
+#[test]
+fn multiple_workers_receive_jobs() {
+    let result = run_tasks(tasks(20, 10), Duration::ZERO);
+
+    assert_eq!(result.counters.completed, 20);
+
+    // Check that more than one worker participated.
+    let worker_count = result.tasks
+        .iter()
+        .map(|record| record.worker_id)
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+
+    assert!(
+        worker_count > 1,
+        "Expected multiple workers to receive jobs"
+    );
+}
+
+#[test]
+fn resources_are_released_after_all_jobs_finish() {
+    let result = run_tasks(tasks(50, 10), Duration::ZERO);
+
+    assert_eq!(result.counters.arrived, 50);
+    assert_eq!(result.counters.dispatched, 50);
+    assert_eq!(result.counters.started, 50);
+    assert_eq!(result.counters.completed, 50);
+
+    assert_eq!(result.counters.workers_reserved, 0);
+    assert_eq!(result.counters.cpu_reserved, 0);
+
+    assert!(result.counters.peak_cpu <= CPU_BUDGET);
+    assert!(result.counters.peak_workers <= NUM_WORKERS);
+}
