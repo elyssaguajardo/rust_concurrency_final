@@ -10,62 +10,114 @@ My understanding is that the code uses a first come, first served approach to di
 
 ## 2. Engagement
 
+### CYCLE 1
+
 <span style="color: pink;"> **Attempt:** </span>
 
-I opened and reviewed the engine to understand the code: how the jobs arrive, get dispatched, and finish. I noticed that the budget was being reserved too late that it was creating a potential resource-limit violation. So, I tried to correct the resource accounting part so jobs reserve their budget at a dispatched time. Additionally, I reviewed the shutdown behavior and attempted to correct the condition so temporary pauses don't stop the manager. For tests.rs, I added the tests for budget management, temporary empty queues, and resource cleanup! 
+I opened and reviewed the engine to understand how jobs arrive, get dispatched, and finish. During this process, I noticed that the CPU budget was being reserved too late, which could potentially cause the resource limit to be exceeded. I attempted to fix this by making jobs reserve their CPU budget at dispatch time instead of when they start running.
 
-Where I got STUCK was the Scheduling optimization. The current FIFO approach refuses to skip a job that doesn't fit the available budget... so I wasn't sure whether changing this to allow smaller jobs to move ahead would violate the client's fairness expectations. Another part that I got STUCK on was worker synchronization. All the workers share a mutex protected receiver. Although workers can execute jobs concurrently, I wasn't able to establish whether contention around receiving jobs affects the overall performance.
+Additionally, I reviewed the shutdown behavior and tried to correct the stopping condition so that temporary pauses in incoming jobs would not cause the manager to stop prematurely. In tests.rs, I added tests for budget management, temporarily empty queues, and resource cleanup.
 
 <span style="color: pink;">**Consultation:**</span>
 
-Just like the assignment we did during class that mocked this Final, I’m going to assume we do the same thing where we input our information into an ai machine and ask for a couple hints on how to complete the code.
+Since I was having trouble understanding some of the engine's behavior, I decided to use AI for guidance, similar to the activity we completed in class.
 
-Hint 1: Your current implementation uses First Come, First Served (FIFO). Suppose you have only 20 budget points available.: Job 1 cannot run, Job 2 could run, Job 3 could run. But your current implementation refuses to dispatch anything because Job 1 is at the front. Questions to think about:
-1. Does the oldest job always have to run first?
-2. Could you search the queue for another job that fits?
-3. What happens to fairness if smaller jobs repeatedly skip ahead of larger 
-jobs?
+Hint 1: Think about when resources should be reserved. If a job has been dispatched but has not started running yet, should its CPU budget already be counted? What could happen if multiple jobs are dispatched before their resource usage is recorded?
 
-Hint 2: You currently use a VecDeque. Look into these methods: .iter(), .position(), .remove(). They might help you find and remove a job that fits without removing everything before it.
+Hint 2: Consider the difference between an empty queue and a finished workload. If the queue is temporarily empty, does that necessarily mean no more jobs will arrive? How should the manager know when it is actually safe to stop?
 
-Hint 3: Find this line in run_worker: while let Ok(job) = rx.lock().unwrap().recv() {
-Ask yourself:
+Hint 3: Look at how the engine tracks reserved workers and CPU budget. Make sure resources are released when jobs finish so that other jobs can use them.
+
+<span style="color: pink;">**Implementation:** </span>
+
+After considering the hints, I updated the resource accounting so that CPU budget is reserved when a job is dispatched. This helps prevent the system from exceeding the available CPU budget when multiple jobs are waiting to start.
+
+I also adjusted the shutdown condition so the manager only stops when the waiting queue is empty and all job arrivals have been closed. This prevents temporary pauses in incoming jobs from prematurely ending the program.
+
+Finally, I added tests to check that resource limits are respected, temporary empty queues do not stop the manager, and resources are properly released after jobs finish.
+
+### CYCLE 2
+
+<span style="color: pink;"> **Attempt:** </span>
+
+Where I got stuck next was improving the scheduling strategy. The original implementation used First Come, First Served (FIFO), meaning that the oldest job had to be dispatched first. However, if that job did not fit the available CPU budget, the scheduler would refuse to dispatch any other jobs, even if smaller jobs could run.
+
+I was unsure whether allowing smaller jobs to move ahead would violate the client's fairness expectations.
+
+Another area where I got stuck was worker synchronization. All workers shared a mutex-protected receiver. Although I understood that workers could execute jobs concurrently, I was unsure whether contention around receiving jobs affected the overall performance.
+
+<span style="color: pink;">**Consultation:**</span>
+
+I used AI again to get a few hints about the scheduling and synchronization problems.
+
+Hint 1: Suppose there are only 20 CPU budget points available: Job 1 cannot run, Job 2 could run, and Job 3 could run. The current FIFO approach refuses to dispatch anything because Job 1 is at the front.
+Questions to consider: Does the oldest job always have to run first? Could you search the queue for another job that fits? What happens to fairness if smaller jobs repeatedly skip ahead of larger jobs?
+
+Hint 2: Since the scheduler uses a VecDeque, look into these methods:
+- .iter()
+- .position()
+- .remove()
+These methods could help find and remove a job that fits without removing the jobs before it.
+
+Hint 3: Look at this line in run_worker: while let 0k(job) = rx.lock().unwrap().recv(). Consider the following questions:
 - When does the worker acquire the mutex?
 - How long does it hold the mutex?
 - Does it release the mutex before executing task.run()?
 - Can another worker receive a job while the first worker is executing?
-Pay special attention to the fact that recv() is a blocking operation.
+- Pay special attention to the fact that recv() is a blocking operation.
 
-Hint 4: Research these Rust concurrency concepts: std::sync::mpsc, std::sync::Mutex, std::sync::Condvar, work distribution among multiple threads.
-One important question: Is the mutex protecting the actual job execution, or just access to the receiver? That distinction will help you understand whether the mutex is actually your performance bottleneck.
+Hint 4: Research these Rust concepts to better understand how the workers communicate:
+- std::sync::mpsc
+- std::sync::Mutex
+- std::sync::Condvar
+- Work distribution among multiple threads
+One important question is whether the mutex protects the actual job execution or just access to the receiver.
 
-Hint 5: Don't automatically assume that using a mutex means your workers are running sequentially. Try comparing:
+Hint 5: Don't automatically assume that using a mutex means workers are running sequentially. Try comparing:
 - How many workers actually receive jobs?
 - How many jobs overlap in execution?
 - How much time is spent waiting?
-- Does changing the scheduling strategy improve the makespan?
-
+- Does changing the scheduling strategy improve the overall makespan?
 
 <span style="color: pink;">**Implementation:** </span>
 
-After using the hints, I managed to, hopefully, complete the project well and checked all the checkboxes. 
+After using the hints, I was able to address both problems.
 
-For what I was first stuck on, I fixed the scheduling optimization by using let index = self.q.iter().position(|job| free.fits(job))?; self.q.remove(index) because it searches for the first  job that fits the available resources and removes only that job. Smaller jobs can run instead of leaving available workers and budget unused while waiting for a larger job.
+For the scheduling optimization, I used: let index = self.q.iter().position(|job| free.fits(job))?; self.q.remove(index).
+This searches the queue for the first job that fits the available resources and removes only that job. As a result, smaller jobs can run instead of leaving available workers and CPU budget unused while waiting for a larger job.
 
-For what I was next stuck on, I fixed the worker synchronization making the receiving operation explicitly separate from job execution by doing: let job = { let receiver = rx.lock().unwrap(); receiver.recv()}; After receiving a job, the mutex is released. The worker can then execute the task without holding the receiver lock. Now, Multiple workers can execute their jobs concurrently instead of holding the shared receiver mutex throughout execution.
+For worker synchronization, I separated the receiving operation from job execution:
+let job = { let receiver = rx.lock().unwrap(); receiver.recv() };
+The mutex is released after the receiving operation finishes. The worker can then execute the task without holding the receiver lock. This allows multiple workers to execute their jobs concurrently, even though access to the shared receiver is still synchronized.
+
+Overall, these changes helped improve resource management, scheduling efficiency, and worker coordination.
 
 ## 3. Discourse
 
-<span style="color: purple;">**Moises Martinez:** </span>
+<span style="color: #BF77F6;">**Moises Martinez:** </span>
 
-<span style="color: #BF77F6;">**Feedback:**</span>
+Moises' fork that leads to his CYCLES.md:
+https://github.com/legallyadopted/rust_concurrency_final/blob/main/CYCLES.md
 
-<span style="color: blue;">**Armando Sanchez:**</span>
+<span style="color: purple;">**Feedback:**</span>
 
-<span style="color: #77b2f6;">**Feedback:**</span>
+His Step 2 was very simple and easy to understand! It was pretty much straight to the point, no further explanation and no massive paragraphs that look like word vomit (mostly referring to him putting bullet points under “Implementation”). To my surprise, he really knew what he was doing and was doing it well; he knew what to fix and how to fix it, so that impressed me when I read his explanations and how he needed less resources to figure out the problem. Overall, I like his explanation and how he solved the problem.
+
+<hr style="border: 0; border-top: 2px solid #3e2244; width: 95%; margin: 20px auto;">
+
+
+<span style="color: #77b2f6;">**Armando Sanchez:**</span>
+
+Armando's fork that leads to his CYCLES.md:        
+https://github.com/mxndo-man/rust_concurrency_final/blob/main/CYCLES.md 
+
+<span style="color: blue;">**Feedback:**</span>
+
+I really liked  Armando’s step 2 as well! He thoroughly explained his thought processes and what exactly he was fixing up! It was very helpful, as well, for him to add in the results for every time he tested his program. It gave him an opportunity to document the errors and what his next cycle will be. For the consultations, he also used a couple other files in the repository to help him figure out and understand the code/problem better. When I did that with src/engine.rs and others, it helped me understand the code/problem well. Even though he wrote a lot of paragraphs, he managed to write the important processes down and didn’t feel like he was blabbing. Overall, I liked his interpretation and how he added the results to him testing his code!
 
 ## 4. Reflections
 
+Personally, this final was a little challenging, but it was very doable! Being able to use resources helped me a lot to complete the program. It was a lot of studying the code and trying to understand every single line before I can get started. I also liked the idea of having our thought processes being put in cycles. It allows us to see what we attacked first and how we move on from fixing an error to fixing the next! Moreover, it was interesting to see how many cycles my peers took and how they managed their workload while completing this final. 
 
 
 </div>
